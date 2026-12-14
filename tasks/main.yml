@@ -15,14 +15,14 @@
       arguments: "drupal/nagios:^1.11"
       working_dir: "{{ gitroot }}"
       executable: "{{ php_path|default(omit) }}"
-    become_user: "{{ run_as_user }}"
+    become_user: "{{ deploy_user }}"
 
   - name: git add Nagios
     command: git add -v -A
     args:
       chdir: "{{ gitroot }}"
     register: add_result
-    become_user: "{{ run_as_user }}"
+    become_user: "{{ deploy_user }}"
     changed_when: add_result.stdout != ''
     failed_when: add_result.stderr != ''
 
@@ -31,7 +31,7 @@
     args:
       chdir: "{{ gitroot }}"
     register: commit_result
-    become_user: "{{ run_as_user }}"
+    become_user: "{{ deploy_user }}"
     changed_when: commit_result.rc == 0
     failed_when: not(commit_result.rc == 0 or 'nothing to commit, working tree clean' in commit_result.stdout_lines)
 
@@ -40,18 +40,29 @@
     args:
       chdir: "{{ gitroot }}"
     register: push_result_addl
-    become_user: "{{ run_as_user }}"
+    become_user: "{{ deploy_user }}"
     when: internal_repo == "1" and (git_repo_push_url is not search("https://"))
     changed_when: push_result_addl.rc == 0 and push_result_addl.stderr != 'Everything up-to-date'
     failed_when: not(push_result_addl.rc == 0)
   when: cms == 'Drupal8' and env == 'Dev'
 
+# On D7, "drush en -y" also downloads a missing module, which writes code.
+# So download as the deploy user from /tmp with no --root, where drush has
+# no site to load. On D8+, composer (above) installs it.
+- name: Download nagios module (D7)
+  command: "{{ drush_path }} dl nagios --default-major=7 --destination={{ webroot }}/sites/all/modules -y"
+  args:
+    chdir: /tmp
+    creates: "{{ webroot }}/sites/all/modules/nagios"
+  register: _sdm_nagios_downloaded
+  become_user: "{{ deploy_user }}"
+  when: cms == 'Drupal'
+
+# As before: on D7 only when newly downloaded; on D8+ every run.
 - name: Enable nagios module
   command: "{{ drush_path }} --root={{ webroot }} en -y nagios"
-  args:
-    creates: "{{ webroot }}/sites/all/modules/nagios"
   become_user: "{{ run_as_user }}"
-  when: (cms == 'Drupal' or cms == 'Drupal8')
+  when: cms == 'Drupal8' or (cms == 'Drupal' and _sdm_nagios_downloaded is changed)
 
 - name: Configure nagios
   command: "{{ drush_path }} --root={{ webroot }} vset {{ item }}"
